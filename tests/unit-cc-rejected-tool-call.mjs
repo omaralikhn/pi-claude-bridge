@@ -1,10 +1,10 @@
 // Real SDK and Claude Code against a local API stub (issue #218): Claude Code
-// rejects a tool call itself (a permissions.deny rule, a PreToolUse hook, input
-// that is not JSON) without calling the bridge's MCP handler. A call rejected
-// before pi is handed it fails the turn, so pi runs none of its calls; one
-// rejected during or after pi's execution also fails, and the next prompt
-// carries pi's result, not CC's rejection. A served name in the wrong case is
-// not a rejection: it never reaches pi, and CC retries under the served name.
+// rejects a tool call itself (a permissions.deny rule, a PreToolUse hook)
+// without calling the bridge's MCP handler. A call rejected before pi is handed
+// it fails the turn, so pi runs none of its calls; one rejected during or after
+// pi's execution also fails, and the next prompt carries pi's result, not CC's
+// rejection. A served name in the wrong case and input that is not JSON are not
+// turn-ending rejections: they never reach pi, and the model retries.
 import { it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -91,15 +91,20 @@ function session(sid, settings, responses) {
 	sessions.push(sid);
 	for (const fn of handlers.session_start) fn({}, { cwd, ui, sessionManager: { getSessionId: () => sid } });
 	const history = [{ role: "user", content: "call probe", timestamp: 1 }];
-	/** One provider call. Its events are read only once it ended, the way pi's
-	 *  JSON mode reads a queue it fell behind on: each toolcall_start has to still
-	 *  index a tool call in the final message. */
-	const call = async () => {
+	/** One provider call. By default its events are read only once it ended, the
+	 *  way pi's JSON mode reads a queue it fell behind on: each toolcall_start has
+	 *  to still index a tool call in the final message. `live` reads each event as
+	 *  it is pushed, the way pi's agent loop does. */
+	const call = async ({ live = false } = {}) => {
 		const stream = provider.streamSimple(model, { messages: history, tools }, { sessionId: sid });
+		const readEvents = async () => {
+			for await (const event of stream) {
+				if (event.type === "toolcall_start") toJsonEvent({ type: "message_update", assistantMessageEvent: event, message: event.partial });
+			}
+		};
+		const reading = live ? readEvents() : undefined;
 		const message = await settle(stream.result());
-		for await (const event of stream) {
-			if (event.type === "toolcall_start") toJsonEvent({ type: "message_update", assistantMessageEvent: event, message: event.partial });
-		}
+		await (reading ?? readEvents());
 		history.push(message);
 		return message;
 	};
@@ -148,12 +153,36 @@ it("a rejected call with a valid sibling leaves no unanswered tool calls in the 
 	assert.deepEqual([...pending], [], "the next request contains unanswered tool calls");
 });
 
-it("input that is not JSON fails the turn before pi runs any of the message's calls", { timeout: 60_000 }, async () => {
-	const s = session("pi-bad-json", {}, [[{ name: "probe", json: '{"path": "C:\\pi\\x"}' }, { name: "fast" }]]);
+it("input that is not JSON never reaches pi, and the model's retry does", { timeout: 60_000 }, async () => {
+	// NOTE: A raw tab inside a JSON string is the control character CC cannot parse.
+	const s = session("pi-bad-json", {}, [[{ name: "probe", json: '{"path": "a\tb"}' }], [{ name: "probe", json: '{"path": "a b"}' }]]);
+	// NOTE: pi got toolcall_start for the dropped call, and the retry's text takes
+	//       its index, so only a reader keeping up with the stream sees a tool call there.
+	const message = await s.call({ live: true });
+	assert.equal(message.stopReason, "toolUse");
+	assert.deepEqual(message.content.filter((b) => b.type === "toolCall").map((b) => [b.name, b.id, b.arguments]), [["probe", `toolu_${requests}_0`, { path: "a b" }]]);
+	assert.ok(bodies.at(-1).includes("InputValidationError: mcp__custom-tools__probe was called with input that could not be parsed as JSON"), "Claude Code's rejection did not reach the model");
+	s.returnResults(message);
+	assert.equal((await s.call()).stopReason, "stop");
+	assert.ok((await s.nextPrompt()).includes(s.resultText), "pi's result for the retry is missing from the next request");
+});
+
+it("input that is not JSON beside a valid sibling hands pi only the sibling, and leaves no unanswered tool calls", { timeout: 60_000 }, async () => {
+	const s = session("pi-bad-json-batch", {}, [[{ name: "probe", json: '{"path": "a\tb"}' }, { name: "fast" }]]);
 	const message = await s.call();
-	assert.equal(message.stopReason, "error");
-	assert.match(message.errorMessage, /"probe" before pi started running it.*InputValidationError/);
-	await s.nextPrompt();
+	assert.equal(message.stopReason, "toolUse");
+	assert.deepEqual(message.content.filter((b) => b.type === "toolCall").map((b) => [b.name, b.id]), [["fast", `toolu_${requests}_1`]]);
+	s.returnResults(message);
+	assert.equal((await s.call()).stopReason, "stop");
+	const messages = JSON.parse(await s.nextPrompt());
+	const pending = new Set();
+	for (const entry of messages) {
+		for (const block of Array.isArray(entry.content) ? entry.content : []) {
+			if (block.type === "tool_use") pending.add(block.id);
+			if (block.type === "tool_result") assert.ok(pending.delete(block.tool_use_id), `unmatched tool result ${block.tool_use_id}`);
+		}
+	}
+	assert.deepEqual([...pending], [], "the next request contains unanswered tool calls");
 });
 
 it("a served name in the wrong case never reaches pi, and the retry under the exact name does", { timeout: 60_000 }, async () => {

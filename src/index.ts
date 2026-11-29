@@ -752,6 +752,14 @@ function piToolNameFor(name: string, customToolNameToPi: Map<string, string>): s
 	return customToolNameToPi.get(name);
 }
 
+// Claude Code marks a tool_use whose streamed input it could not parse as JSON
+// (raw control characters, bad escapes) by finishing it with this one key, then
+// answers it with an InputValidationError tool_result so the model retries.
+// Probed against CC 2.1.321, not in sdk.d.ts.
+function hasUnparsedInput(input: unknown): boolean {
+	return typeof input === "object" && input !== null && "__unparsedToolInput" in input;
+}
+
 // Renames for Claude Code SDK param names that differ from pi's native names.
 // Keys not listed here pass through unchanged, so new pi params work automatically.
 const SDK_KEY_RENAMES: Record<string, Record<string, string>> = {
@@ -1149,7 +1157,8 @@ function tapRecording(message: SDKMessage, names: Map<string, string>, c: QueryC
 		else if (block.type === "thinking") step.content.push({ type: "thinking", thinking: block.thinking, thinkingSignature: block.signature });
 		else if (block.type === "tool_use") {
 			const name = piToolNameFor(block.name, names);
-			if (name) step.content.push({ type: "toolCall", id: block.id, name, arguments: mapToolArgs(name, block.input as Record<string, unknown>) } as AssistantMessage["content"][number]);
+			if (name && hasUnparsedInput(block.input)) c.unparsedToolCallIds.add(block.id);
+			else if (name) step.content.push({ type: "toolCall", id: block.id, name, arguments: mapToolArgs(name, block.input as Record<string, unknown>) } as AssistantMessage["content"][number]);
 		}
 	}
 	step.uuid = message.uuid;
@@ -1254,6 +1263,15 @@ function processStreamEvent(
 		} else if (block.type === "thinking") {
 			c.currentPiStream!.push({ type: "thinking_end", contentIndex: index, content: block.thinking, partial: c.turnOutput });
 		} else if (block.type === "toolCall") {
+			// NOTE: CC finished this call with input it could not parse, so it rejects
+			//       the call itself and the model retries within this turn. Drop the
+			//       started block, as for a stream cut inside a tool call.
+			if (c.unparsedToolCallIds.has(block.id)) {
+				debug(`processStreamEvent: dropping tool_use ${block.id} whose input is not JSON, CC rejects it and the model retries`);
+				c.turnBlocks.splice(index, 1);
+				c.turnToolCallIds = c.turnToolCallIds.filter((id) => id !== block.id);
+				return;
+			}
 			c.turnSawToolCall = true;
 			// CC's finished tool_use (already in assistantSteps) carries the input it
 			// runs and records, e.g. "5" converted for an integer param. Copied so pi
@@ -1410,6 +1428,10 @@ function processAssistantMessage(message: SDKMessage, model: Model<any>, customT
 				debug(`processAssistantMessage: skipping tool_use for unserved tool ${block.name} [${block.id}] — CC rejects it and retries`);
 				continue;
 			}
+			if (hasUnparsedInput(block.input)) {
+				debug(`processAssistantMessage: skipping tool_use ${block.id} whose input is not JSON, CC rejects it and the model retries`);
+				continue;
+			}
 			ensureTurnStarted(c);
 			c.turnSawToolCall = true;
 			c.turnToolCallIds.push(block.id);
@@ -1437,9 +1459,10 @@ function processAssistantMessage(message: SDKMessage, model: Model<any>, customT
 const rejectedToolCalls = new Map<string | null, { toolCallId: string; error: string }>();
 
 /** Claude Code's own tool_result for a call of the current message that never
- *  reached our MCP handler: CC rejected it (a permission rule, a hook, input
- *  that is not JSON). Never matches an unserved tool name (pi never gets that
- *  id) or what CC writes for a dispatched call on interrupt. */
+ *  reached our MCP handler: CC rejected it (a permission rule, a hook). Never
+ *  matches an unserved tool name or input that is not JSON (pi never keeps
+ *  those ids, and the model retries them) or what CC writes for a dispatched
+ *  call on interrupt. */
 function toolCallRejection(message: SDKMessage, c: QueryContext): { toolCallId: string; describe: (when: string) => string } | undefined {
 	if (message.type !== "user" || message.parent_tool_use_id !== null || !Array.isArray(message.message.content)) return undefined;
 	const block = message.message.content.find((b) => b.type === "tool_result" && c.turnToolCallIds.includes(b.tool_use_id) && !c.dispatchedToolCalls.has(b.tool_use_id));
