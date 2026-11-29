@@ -6,7 +6,7 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { applyLongContext, buildModels, extraUsageByChoice, resolveClaudeCodeRuntimeModel } from "../src/models.js";
+import { applyApiCost, applyLongContext, buildModels, extraUsageByChoice, resolveClaudeCodeRuntimeModel } from "../src/models.js";
 import { getModels } from "@earendil-works/pi-ai/compat";
 
 const PRO = { plan: "pro", longContextExtraUsage: false };
@@ -37,7 +37,6 @@ describe("MODELS projection", () => {
 			assert.equal(m.api, undefined);
 			assert.equal(m.provider, undefined);
 			assert.equal(m.headers, undefined);
-			assert.deepEqual(m.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
 			// With a cache lifetime, pi's cache warmer would replay requests through the bridge.
 			assert.equal(m.promptCache, undefined);
 		}
@@ -74,7 +73,8 @@ describe("MODELS projection", () => {
 		assert.equal(m52.contextWindow, 1000000);
 		assert.equal(m52.maxTokens, 128000);
 		assert.deepEqual(m52.thinkingLevelMap, { xhigh: "xhigh", max: "max" });
-		assert.deepEqual(m52.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+		// NOTE: Anthropic publishes no Mythos price, so Mythos keeps its Fable sibling's.
+		assert.deepEqual(m52.cost, { input: 1, output: 1 });
 		assert.equal(m52.baseUrl, undefined);
 		assert.equal(find(models, "claude-mythos-5-1").maxTokens, 128000, "inherits its sibling's max output");
 	});
@@ -95,11 +95,53 @@ describe("MODELS projection", () => {
 		}
 	});
 
+	it("forwards pi-ai's catalog cost, price tiers included", () => {
+		const haiku = mockPiAiModel("claude-haiku-5-5", {
+			cost: {
+				input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125,
+				tiers: [{ inputTokensAbove: 100000, input: 0.5, output: 2.5, cacheRead: 0.05, cacheWrite: 0.625 }],
+			},
+		});
+		assert.deepEqual(buildModels([haiku])[0].cost, {
+			input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125,
+			tiers: [{ inputTokensAbove: 100000, input: 0.5, output: 2.5, cacheRead: 0.05, cacheWrite: 0.625 }],
+		});
+	});
+
+	it("registers zero cost for a catalog model with no cost", () => {
+		const models = buildModels([mockPiAiModel("claude-opus-5-5", { cost: undefined }), mockPiAiModel("claude-sonnet-5-5", { cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 } })]);
+		assert.deepEqual(models.map((m) => [m.id, m.cost]), [
+			["claude-opus-5-5", { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }],
+			["claude-sonnet-5-5", { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }],
+		]);
+	});
+
 	it("forwards pi-ai's thinkingLevelMap verbatim", () => {
 		const withMap = () => mockPiAiModel("claude-sonnet-5", { thinkingLevelMap: { xhigh: "xhigh", max: "max" } });
 		const models = buildModels([withMap(), mockPiAiModel("claude-haiku-4-5")]);
 		assert.deepEqual(find(models, "claude-sonnet-5")?.thinkingLevelMap, { xhigh: "xhigh", max: "max" });
 		assert.equal(find(models, "claude-haiku-4-5")?.thinkingLevelMap, undefined, "no fabricated default");
+	});
+});
+
+describe("applyApiCost", () => {
+	it("keeps the catalog cost with showApiCost on", () => {
+		const models = buildModels([mockPiAiModel("claude-opus-5-5", { cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 } })]);
+		assert.deepEqual(applyApiCost(models, true).map((m) => m.cost), [{ input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }]);
+	});
+
+	it("registers zero cost with showApiCost off, leaving the other fields", () => {
+		const models = buildModels([mockPiAiModel("claude-opus-5-5", { cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 } })]);
+		assert.deepEqual(applyApiCost(models, false), [{
+			id: "claude-opus-5-5", name: "claude-opus-5-5", reasoning: true, input: ["text"],
+			contextWindow: 200000, maxTokens: 8000, thinkingLevelMap: undefined,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		}]);
+	});
+
+	it("prices every real catalog model with showApiCost on", () => {
+		const models = applyApiCost(buildModels(getModels("anthropic")), true);
+		for (const m of models) assert.ok(m.cost.input > 0, `${m.id} has an input price`);
 	});
 });
 

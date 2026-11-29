@@ -32,6 +32,10 @@ export interface Config {
 		// off, making pi's prompt the whole system prompt. Any other value is a startup
 		// error. Loaded config holds "claude_code" when on and omits the key when off.
 		systemPromptPreset?: "claude_code" | false | null;
+		// Set to true to register each model with pi-ai's API price, so pi's footer shows
+		// what a turn would cost on the API. Unset or false registers zero cost, since
+		// the subscription bills the turn.
+		showApiCost?: boolean;
 	};
 }
 
@@ -58,6 +62,10 @@ export function loadConfig(): Config {
 	const preset = global.provider?.systemPromptPreset as unknown;
 	if (preset !== undefined && preset !== null && preset !== false && preset !== "claude_code") {
 		throw new Error(`claude-bridge: provider.systemPromptPreset must be "claude_code" or unset (on), or false/null (off), got ${JSON.stringify(preset)}`);
+	}
+	const showApiCost = global.provider?.showApiCost as unknown;
+	if (showApiCost !== undefined && typeof showApiCost !== "boolean") {
+		throw new Error(`claude-bridge: provider.showApiCost must be true or false, got ${JSON.stringify(showApiCost)}`);
 	}
 	// Normalize unset to "claude_code" and false/null to absent so each state hashes one way.
 	const provider = { ...global.provider };

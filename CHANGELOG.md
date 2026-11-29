@@ -2,6 +2,7 @@
 
 ## UNRELEASED
 
+- **Add: `provider.showApiCost` shows API-equivalent cost** — Set it to `true` to price bridge turns at pi-ai's catalog rates, including 1h cache writes, so pi's footer tracks usage in dollars. Off by default, which keeps the zero cost.
 - **Fix: tool inputs stream while Claude writes them** — The bridge sets `CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING=1`, so edit and write arguments stream as Claude generates them instead of arriving all at once.
 - **Fix: no stray `"No response requested."` reply when resuming after a tool result (#274)** — Applies to the bundled Claude Code after mid-turn compaction or restart. Thanks @steve-wecompare, @ricardofelixb, @georgeharker and @alfred-marketingagranel.
 

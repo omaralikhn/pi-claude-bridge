@@ -71,6 +71,7 @@ Create `~/.pi/agent/claude-bridge.json`
 - `forceTwoHundredK` - array of model ids to pin to 200K context (bare id, no `[1m]` suffix). Use if pi-ai declares a model at 1M but Claude Code won't serve it on your plan.
 - `plan` - set to `"max"` on a Max (or Team Premium/Enterprise) plan to run Opus 4.6 with 1M context (default `"pro"`).
 - `longContextExtraUsage` - set to `true` to run Opus 4.6 (on Pro) and Sonnet 4.6 with 1M context, billed through Extra Usage.
+- `showApiCost` - set to `true` to show what each turn would cost on the Anthropic API, priced from pi-ai's model catalog (default `false`, which shows $0 since your subscription pays). Claude Mythos shows its Fable sibling's price, since Anthropic publishes none.
 
 ### Model overrides
 

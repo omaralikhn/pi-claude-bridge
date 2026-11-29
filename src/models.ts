@@ -65,14 +65,22 @@ export function buildModels<T extends { id: string; [key: string]: any }>(piAiMo
 		})
 		// Forward thinkingLevelMap so pi-ai's per-model overrides (e.g. opus-4-8
 		// mapping xhigh→xhigh and max→max) are visible to the effort lookup.
-		.map(({ id, name, reasoning, input, contextWindow, maxTokens, thinkingLevelMap }) => ({
+		.map(({ id, name, reasoning, input, contextWindow, maxTokens, thinkingLevelMap, cost }) => ({
 			id,
 			name,
 			reasoning, input, contextWindow, maxTokens,
 			thinkingLevelMap,
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			cost: cost ?? ZERO_COST,
 		}));
 }
+
+// Claude Code bills through the subscription, so the registered cost stays zero
+// unless the user opts into the API-equivalent catalog price (provider.showApiCost).
+export function applyApiCost<T extends { cost: unknown }>(models: T[], showApiCost: boolean): T[] {
+	return showApiCost ? models : models.map((m) => ({ ...m, cost: ZERO_COST }));
+}
+
+const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
 export type LongContextSettings = {
 	plan: "pro" | "max";

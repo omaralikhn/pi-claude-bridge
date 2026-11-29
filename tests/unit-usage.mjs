@@ -64,6 +64,26 @@ describe("updateUsage", () => {
 		assert.equal(output.usage.input, 5);
 	});
 
+	it("prices 1h cache writes at twice the base input rate", () => {
+		const output = emptyOutput();
+		const cachedModel = { ...model, cost: { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 1_250_000 } };
+		updateUsage(output, {
+			cache_creation_input_tokens: 10,
+			cache_creation: { ephemeral_1h_input_tokens: 8, ephemeral_5m_input_tokens: 2 },
+		}, cachedModel);
+
+		assert.equal(output.usage.cacheWrite1h, 8);
+		// 8 tokens at 2x input (16) plus 2 tokens at the 5m cacheWrite rate (2.5).
+		assert.equal(output.usage.cost.cacheWrite, 18.5);
+	});
+
+	it("keeps the earlier 1h write count for a frame without cache_creation", () => {
+		const output = emptyOutput();
+		updateUsage(output, { cache_creation_input_tokens: 10, cache_creation: { ephemeral_1h_input_tokens: 10 } }, model);
+		updateUsage(output, { output_tokens: 5 }, model);
+		assert.equal(output.usage.cacheWrite1h, 10);
+	});
+
 	it("omits reasoning for a frame that carries none, even after one that did", () => {
 		const output = emptyOutput();
 		updateUsage(output, { output_tokens: 100, output_tokens_details: { thinking_tokens: 40 } }, model);

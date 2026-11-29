@@ -92,6 +92,18 @@ describe("loadConfig", () => {
 		}
 	}));
 
+	it("keeps a boolean showApiCost", () => withTempHome(() => {
+		mkdirSync(getAgentDir(), { recursive: true });
+		writeFileSync(join(getAgentDir(), "claude-bridge.json"), JSON.stringify({ provider: { showApiCost: true } }));
+		assert.deepEqual(loadConfig(), { askClaude: undefined, provider: { showApiCost: true, systemPromptPreset: "claude_code" } });
+	}));
+
+	it("rejects a non-boolean showApiCost", () => withTempHome(() => {
+		mkdirSync(getAgentDir(), { recursive: true });
+		writeFileSync(join(getAgentDir(), "claude-bridge.json"), JSON.stringify({ provider: { showApiCost: "yes" } }));
+		assert.throws(() => loadConfig(), { message: 'claude-bridge: provider.showApiCost must be true or false, got "yes"' });
+	}));
+
 	it("rejects systemPromptPreset true", () => withTempHome(() => {
 		mkdirSync(getAgentDir(), { recursive: true });
 		writeFileSync(join(getAgentDir(), "claude-bridge.json"), JSON.stringify({ provider: { systemPromptPreset: true } }));
