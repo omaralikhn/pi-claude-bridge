@@ -99,9 +99,6 @@ export class QueryContext {
 	/** Last rate-limit rejection seen on this query. Claude Code sends it just before the
 	 *  failure it caused, which is the only thing tying the two together. */
 	rateLimitRejection: { rateLimitType?: string; resetsAt?: number } | null = null;
-	/** Highest 5% utilization bucket we notified for, so repeat rate_limit_event spam is suppressed. */
-	lastRateLimitWarnStep: number | null = null;
-	lastRateLimitWarnThreshold: number | undefined;
 	/** Already warned that this query billed Extra Usage with the plan limit not reached. */
 	warnedUnplannedOverage = false;
 	/** pi session this query serves, from SimpleStreamOptions.sessionId at fresh-query

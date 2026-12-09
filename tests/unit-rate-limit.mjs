@@ -1,11 +1,11 @@
 /**
  * rate_limit_event → pi's onResponse, as the Anthropic API's unified rate-limit headers.
  */
-import { describe, it, afterEach } from "node:test";
+import { describe, it, afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { QueryContext } from "../src/query-state.js";
-import { rateLimitResponse } from "../src/rate-limit.js";
+import { rateLimitResponse, rearmRateLimitWarnings } from "../src/rate-limit.js";
 
 const mod = await import("../src/index.js");
 const { __test } = mod;
@@ -115,6 +115,115 @@ describe("consumeQuery forwarding rate_limit_event", () => {
 		assert.equal(c.turnOutput.stopReason, "stop");
 		assert.equal(c.turnOutput.content.filter((b) => b.type === "text").map((b) => b.text).join("").trim(), "ALPHA");
 	});
+});
+
+describe("rate limit warning notices", () => {
+	beforeEach(() => {
+		rearmRateLimitWarnings("five_hour");
+		rearmRateLimitWarnings("seven_day");
+	});
+
+	it("notifies once per 10% step below 90%", async () => {
+		const notices = await replayQueries([[
+			warning("seven_day", 0.4),
+			warning("seven_day", 0.42),
+			warning("seven_day", 0.49),
+			warning("seven_day", 0.5),
+		]]);
+
+		assert.deepEqual(notices, [
+			"Claude rate limit warning: 40% used (seven_day)",
+			"Claude rate limit warning: 50% used (seven_day)",
+		]);
+	});
+
+	it("notifies once per whole percent from 90%", async () => {
+		const notices = await replayQueries([[
+			warning("seven_day", 0.89),
+			warning("seven_day", 0.9),
+			warning("seven_day", 0.9),
+			warning("seven_day", 0.91),
+			warning("seven_day", 0.912),
+			warning("seven_day", 0.92),
+		]]);
+
+		assert.deepEqual(notices, [
+			"Claude rate limit warning: 89% used (seven_day)",
+			"Claude rate limit warning: 90% used (seven_day)",
+			"Claude rate limit warning: 91% used (seven_day)",
+			"Claude rate limit warning: 92% used (seven_day)",
+		]);
+	});
+
+	it("stays silent when a new query reports an already notified step", async () => {
+		// NOTE: Each query gets its own QueryContext, as a new pi session or subagent does.
+		const notices = await replayQueries([
+			[warning("seven_day", 0.6)],
+			[warning("seven_day", 0.61)],
+		]);
+
+		assert.deepEqual(notices, ["Claude rate limit warning: 60% used (seven_day)"]);
+	});
+
+	it("stays silent when only the surpassed threshold changes", async () => {
+		const notices = await replayQueries([[
+			warning("seven_day", 0.75, 0.5),
+			warning("seven_day", 0.76, 0.75),
+		]]);
+
+		assert.deepEqual(notices, ["Claude rate limit warning: 75% used (seven_day)"]);
+	});
+
+	it("warns again after the window is allowed", async () => {
+		const notices = await replayQueries([
+			[warning("seven_day", 0.8)],
+			[rateLimitEvent({ status: "allowed", rateLimitType: "seven_day" })],
+			[warning("seven_day", 0.8)],
+		]);
+
+		assert.deepEqual(notices, [
+			"Claude rate limit warning: 80% used (seven_day)",
+			"Claude rate limit warning: 80% used (seven_day)",
+		]);
+	});
+
+	it("dedupes each window independently", async () => {
+		const notices = await replayQueries([[
+			warning("seven_day", 0.7),
+			warning("five_hour", 0.7),
+			rateLimitEvent({ status: "allowed", rateLimitType: "five_hour" }),
+			warning("seven_day", 0.7),
+			warning("five_hour", 0.7),
+		]]);
+
+		assert.deepEqual(notices, [
+			"Claude rate limit warning: 70% used (seven_day)",
+			"Claude rate limit warning: 70% used (five_hour)",
+			"Claude rate limit warning: 70% used (five_hour)",
+		]);
+	});
+
+	const rateLimitEvent = (rate_limit_info) => ({ type: "rate_limit_event", rate_limit_info });
+	const warning = (rateLimitType, utilization, surpassedThreshold = 0.5) =>
+		rateLimitEvent({ status: "allowed_warning", rateLimitType, utilization, surpassedThreshold });
+
+	async function replayQueries(queries) {
+		const notices = [];
+		__test.setPiUI({ notify: (message) => notices.push(message) });
+		try {
+			for (const messages of queries) {
+				const c = new QueryContext();
+				c.currentPiStream = { push: () => {}, end: () => {} };
+				c.currentOnResponse = () => {};
+				c.resetTurnState(fixtureModel);
+				async function* stream() { for (const m of messages) yield m; }
+				await __test.consumeQuery(stream(), new Map(), fixtureModel, () => false, c);
+			}
+		} finally {
+			__test.setPiUI(null);
+		}
+		return notices;
+	}
 });
 
 describe("delivery to the provider call that owns the stream", () => {

@@ -25,6 +25,25 @@ export type RateLimitInfo = {
 	unifiedWindows?: Record<string, UsageWindow | undefined>;
 };
 
+/** Highest warning step notified per rate-limit window. Module-level because one bridge
+ *  process serves several pi sessions and subagents, each opening fresh queries, and
+ *  each query would otherwise warn again at the same utilization. */
+const notifiedWarningSteps = new Map<string, number>();
+
+/** True once per 10% step below 90%, then once per whole percent up to 100%. Records the step. */
+export function claimRateLimitWarning(rateLimitType: string, percent: number): boolean {
+	const step = percent < 90 ? Math.floor(percent / 10) * 10 : percent;
+	const notified = notifiedWarningSteps.get(rateLimitType);
+	if (notified !== undefined && step <= notified) return false;
+	notifiedWarningSteps.set(rateLimitType, step);
+	return true;
+}
+
+/** A window back under its threshold, or rejected outright, warns again from its next warning. */
+export function rearmRateLimitWarnings(rateLimitType: string): void {
+	notifiedWarningSteps.delete(rateLimitType);
+}
+
 /** Always 200: a "rejected" status can still be served from overage, so only the status header says so. */
 export function rateLimitResponse(info: RateLimitInfo): ProviderResponse {
 	const headers: Record<string, string> = {};
