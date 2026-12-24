@@ -5,6 +5,7 @@
 - **Add: `provider.showApiCost` shows API-equivalent cost** — Set it to `true` to price bridge turns at pi-ai's catalog rates, including 1h cache writes, so pi's footer tracks usage in dollars. Off by default, which keeps the zero cost.
 - **Fix: tool inputs stream while Claude writes them** — The bridge sets `CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING=1`, so edit and write arguments stream as Claude generates them instead of arriving all at once.
 - **Fix: a tool call whose input is not valid JSON no longer ends the turn** — pi never gets the call, and Claude sees Claude Code's `InputValidationError` and retries it in the same turn.
+- **Fix: the bash tool states its 120-second default timeout** — Claude saw pi's "no default timeout" and lost long commands at 120 seconds. The schema it gets now gives the default and says to pass a larger value for long runs.
 - **Fix: 1M context for Opus 5.6 and Sonnet 5.6 (#334)** — Request `[1m]` explicitly so Claude Code no longer limits these models to 200K in the bridge.
 - **Fix: no stray `"No response requested."` reply when resuming after a tool result (#274)** — Applies to the bundled Claude Code after mid-turn compaction or restart. Thanks @steve-wecompare, @ricardofelixb, @georgeharker and @alfred-marketingagranel.
 
