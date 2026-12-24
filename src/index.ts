@@ -851,6 +851,9 @@ function contextForToolResults(results: McpResult[], piSessionId: string | null)
 	return undefined;
 }
 
+// Claude Code's own default for its Bash tool.
+const BASH_DEFAULT_TIMEOUT_SECONDS = 120;
+
 function resolveMcpTools(context: Context): {
 	mcpTools: Tool[];
 	customToolNameToSdk: Map<string, string>;
@@ -883,7 +886,7 @@ function toMcpToolDefs(tools: Tool[], queryCtx: QueryContext) {
 	return tools.map((tool) => ({
 		name: tool.name,
 		description: tool.description,
-		inputSchema: tool.parameters,
+		inputSchema: tool.name === "bash" ? describeBashDefaultTimeout(tool.parameters) : tool.parameters,
 		handler: async (toolCallId: string) => {
 			queryCtx.dispatchedToolCalls.add(toolCallId);
 			if (queryCtx.pendingResults.has(toolCallId)) {
@@ -898,6 +901,23 @@ function toMcpToolDefs(tools: Tool[], queryCtx: QueryContext) {
 			});
 		},
 	}));
+}
+
+// pi's schema says bash has no default timeout, but the tool_call hook adds one.
+// Claude picks a timeout from the schema, so it has to state the real default.
+function describeBashDefaultTimeout(parameters: Tool["parameters"]): unknown {
+	const { properties } = parameters as { properties?: Record<string, object> };
+	if (!properties?.timeout) return parameters;
+	return {
+		...parameters,
+		properties: {
+			...properties,
+			timeout: {
+				...properties.timeout,
+				description: `Timeout in seconds (optional, defaults to ${BASH_DEFAULT_TIMEOUT_SECONDS}). The command is killed when it expires, so pass a larger value, such as 600, for a long build or test run.`,
+			},
+		},
+	};
 }
 
 function buildMcpServers(tools: Tool[], queryCtx: QueryContext): Record<string, ToolServer> | undefined {
@@ -2402,14 +2422,14 @@ export default function (pi: ExtensionAPI) {
 		sponsorMarkRebuildForSession(ctx.sessionManager.getSessionId(), `session_compact:${event.reason}:willRetry=${event.willRetry}`));
 	pi.on("session_tree", (_event, ctx) => sponsorMarkRebuildForSession(ctx.sessionManager.getSessionId(), "session_tree"));
 
-	// Claude Code models expect bash to time out (CC's default is 120s); pi's bash has none.
+	// Claude Code models expect bash to time out; pi's bash has no default.
 	// Set it on the execution copy pi hands tool_call handlers, not in the stored call, so
 	// pi's history keeps the arguments CC sent and a rebuild matches CC's records (#203).
 	// A `background: true` call (added by an extension) doesn't block the turn, so it gets no default.
 	pi.on("tool_call", (event, ctx) => {
 		if (isToolCallEventType("bash", event) && event.input.timeout == null && ctx.model?.provider === PROVIDER_ID
 			&& (event.input as { background?: unknown }).background !== true) {
-			event.input.timeout = 120;
+			event.input.timeout = BASH_DEFAULT_TIMEOUT_SECONDS;
 		}
 	});
 
