@@ -147,6 +147,7 @@ export function createToolServer(name: string, initialTools: McpToolDef[]) {
 	for (const tool of tools) assertObjectSchema(tool);
 	const relistWaiters: Array<() => void> = [];
 
+	// Keep this synchronous: inline resumes rely on it (see "await-initialize" in index.ts, #306).
 	server.server.setRequestHandler(ListToolsRequestSchema, () => {
 		// Next macrotask: the held tool result must not overtake this response.
 		for (const release of relistWaiters.splice(0)) setImmediate(release);
